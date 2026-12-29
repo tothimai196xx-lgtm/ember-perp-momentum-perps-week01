@@ -85,16 +85,33 @@ def hl_candles(coin, bars=100):
     return closes
 
 
+SZ_DECIMALS = {"BTC": 5, "ETH": 4, "SOL": 2, "XRP": 0, "DOGE": 0,
+               "HYPE": 2, "NEAR": 1, "AAVE": 2}
+
+
 def hl_funding():
-    """Hourly funding rate per coin (positive = longs pay)."""
+    """Hourly funding rate per coin (positive = longs pay).
+
+    Also refreshes each coin's size decimals: predicted.gg refuses
+    orders whose qty is not a multiple of 10^-szDecimals.
+    """
     out = {}
     try:
         meta, ctxs = http_json(HL, {"type": "metaAndAssetCtxs"})
         for asset, ctx in zip(meta.get("universe", []), ctxs):
             out[asset.get("name")] = fnum(ctx.get("funding"))
+            if asset.get("name") in SZ_DECIMALS and asset.get("szDecimals") is not None:
+                SZ_DECIMALS[asset["name"]] = int(asset["szDecimals"])
     except Exception as exc:  # funding is a tie-breaker only
         log(f"funding fetch failed: {exc}")
     return out
+
+
+def round_qty(coin, qty):
+    """Floor a quantity to the coin's tradable increment."""
+    decimals = SZ_DECIMALS.get(coin, 2)
+    step = 10 ** -decimals
+    return math.floor(qty / step) * step
 
 
 def momentum_score(closes):
@@ -209,7 +226,9 @@ class Trader:
         """Market order for a signed USD delta, tranched under the cap."""
         if price <= 0 or abs(delta_usd) < MIN_ORDER_USD:
             return 0.0
-        qty = abs(delta_usd) / price
+        qty = round_qty(coin, abs(delta_usd) / price)
+        if qty <= 0:
+            return 0.0
         self.state["seq"] = self.state.get("seq", 1000) + 1
         tag = f"mf1.{self.commit8}.{self.state['seq']}"
         payload = {
@@ -371,6 +390,8 @@ def selftest():
         {"symbol": "ETH-PERP.HYPERLIQUID", "quantity": "10", "side": "short"},
         {"symbol": "BTC-USD", "qty": "3"}]})
     assert pos == {"BTC": 0.5, "ETH": -10.0}, pos
+    assert abs(round_qty("NEAR", 12345.678) - 12345.6) < 1e-9
+    assert round_qty("DOGE", 99.9) == 99.0
     print("selftest ok")
 
 
